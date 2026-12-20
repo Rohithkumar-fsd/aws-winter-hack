@@ -5,6 +5,7 @@ import com.blanketrun.delivery.entity.DeliveryTask;
 import com.blanketrun.user.entity.User;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
@@ -16,6 +17,20 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface DeliveryTaskRepository extends JpaRepository<DeliveryTask, UUID> {
+
+    record LockKeys(UUID allocationId, UUID shelterRequestId, UUID inventoryStockId) {
+    }
+
+    @Query("""
+            SELECT new com.blanketrun.delivery.repository.DeliveryTaskRepository$LockKeys(
+                d.allocation.id,
+                d.allocation.shelterRequest.id,
+                d.allocation.inventoryStock.id
+            )
+            FROM DeliveryTask d
+            WHERE d.id = :id
+            """)
+    Optional<LockKeys> findLockKeysById(@Param("id") UUID id);
 
     Optional<DeliveryTask> findByAllocationId(UUID allocationId);
 
@@ -33,6 +48,7 @@ public interface DeliveryTaskRepository extends JpaRepository<DeliveryTask, UUID
             SET d.volunteer = :volunteer,
                 d.status = com.blanketrun.delivery.entity.DeliveryStatus.CLAIMED,
                 d.claimedAt = :now,
+                d.claimExpiresAt = :expiresAt,
                 d.updatedAt = :now,
                 d.version = d.version + 1
             WHERE d.id = :taskId
@@ -42,8 +58,35 @@ public interface DeliveryTaskRepository extends JpaRepository<DeliveryTask, UUID
     int claimAtomically(
             @Param("taskId") UUID taskId,
             @Param("volunteer") User volunteer,
-            @Param("now") Instant now
+            @Param("now") Instant now,
+            @Param("expiresAt") Instant expiresAt
     );
+
+    @Query("""
+            SELECT d.id
+            FROM DeliveryTask d
+            WHERE d.status = com.blanketrun.delivery.entity.DeliveryStatus.CLAIMED
+              AND d.claimExpiresAt IS NOT NULL
+              AND d.claimExpiresAt <= :now
+            ORDER BY d.id ASC
+            """)
+    List<UUID> findExpiredClaimedIds(@Param("now") Instant now);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE DeliveryTask d
+            SET d.volunteer = NULL,
+                d.claimedAt = NULL,
+                d.claimExpiresAt = NULL,
+                d.status = com.blanketrun.delivery.entity.DeliveryStatus.AVAILABLE,
+                d.updatedAt = :now,
+                d.version = d.version + 1
+            WHERE d.id = :taskId
+              AND d.status = com.blanketrun.delivery.entity.DeliveryStatus.CLAIMED
+              AND d.claimExpiresAt IS NOT NULL
+              AND d.claimExpiresAt <= :now
+            """)
+    int releaseIfExpired(@Param("taskId") UUID taskId, @Param("now") Instant now);
 
     @Query("""
             SELECT d FROM DeliveryTask d

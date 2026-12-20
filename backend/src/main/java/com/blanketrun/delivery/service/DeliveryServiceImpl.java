@@ -14,6 +14,7 @@ import com.blanketrun.delivery.entity.DeliveryStatus;
 import com.blanketrun.delivery.entity.DeliveryTask;
 import com.blanketrun.delivery.mapper.DeliveryMapper;
 import com.blanketrun.delivery.repository.DeliveryTaskRepository;
+import com.blanketrun.inventory.repository.InventoryStockRepository;
 import com.blanketrun.inventory.service.InventoryService;
 import com.blanketrun.matching.repository.MatchingRepository;
 import com.blanketrun.notification.service.NotificationService;
@@ -23,9 +24,11 @@ import com.blanketrun.request.repository.ShelterRequestRepository;
 import com.blanketrun.user.entity.Role;
 import com.blanketrun.user.entity.User;
 import com.blanketrun.user.repository.UserRepository;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -37,30 +40,36 @@ public class DeliveryServiceImpl implements DeliveryService {
     private final DeliveryTaskRepository deliveryTaskRepository;
     private final AllocationRepository allocationRepository;
     private final ShelterRequestRepository requestRepository;
+    private final InventoryStockRepository stockRepository;
     private final UserRepository userRepository;
     private final InventoryService inventoryService;
     private final MatchingRepository matchingRepository;
     private final NotificationService notificationService;
     private final DeliveryMapper mapper;
+    private final long claimTtlMinutes;
 
     public DeliveryServiceImpl(
             DeliveryTaskRepository deliveryTaskRepository,
             AllocationRepository allocationRepository,
             ShelterRequestRepository requestRepository,
+            InventoryStockRepository stockRepository,
             UserRepository userRepository,
             InventoryService inventoryService,
             MatchingRepository matchingRepository,
             NotificationService notificationService,
-            DeliveryMapper mapper
+            DeliveryMapper mapper,
+            @Value("${app.delivery.claim-ttl-minutes:120}") long claimTtlMinutes
     ) {
         this.deliveryTaskRepository = deliveryTaskRepository;
         this.allocationRepository = allocationRepository;
         this.requestRepository = requestRepository;
+        this.stockRepository = stockRepository;
         this.userRepository = userRepository;
         this.inventoryService = inventoryService;
         this.matchingRepository = matchingRepository;
         this.notificationService = notificationService;
         this.mapper = mapper;
+        this.claimTtlMinutes = claimTtlMinutes;
     }
 
     @Override
@@ -82,6 +91,7 @@ public class DeliveryServiceImpl implements DeliveryService {
                 throw new BadRequestException("Cannot cancel allocation after delivery pickup");
             }
             task.setStatus(DeliveryStatus.CANCELLED);
+            task.setClaimExpiresAt(null);
             deliveryTaskRepository.save(task);
         });
     }
@@ -94,7 +104,9 @@ public class DeliveryServiceImpl implements DeliveryService {
             throw new AccessDeniedException("Only delivery volunteers can claim delivery tasks");
         }
 
-        int updated = deliveryTaskRepository.claimAtomically(taskId, volunteer, Instant.now());
+        Instant now = Instant.now();
+        Instant expiresAt = now.plus(Duration.ofMinutes(claimTtlMinutes));
+        int updated = deliveryTaskRepository.claimAtomically(taskId, volunteer, now, expiresAt);
         if (updated == 0) {
             if (!deliveryTaskRepository.existsById(taskId)) {
                 throw new ResourceNotFoundException("Delivery task not found");
@@ -125,6 +137,7 @@ public class DeliveryServiceImpl implements DeliveryService {
 
         task.setVolunteer(null);
         task.setClaimedAt(null);
+        task.setClaimExpiresAt(null);
         task.setStatus(DeliveryStatus.AVAILABLE);
         DeliveryTask saved = deliveryTaskRepository.save(task);
 
@@ -175,25 +188,33 @@ public class DeliveryServiceImpl implements DeliveryService {
     @Transactional
     public DeliveryTaskResponse markPickedUp(UUID taskId, String volunteerEmail) {
         User volunteer = findUser(volunteerEmail);
+
+        // Canonical lock order: ShelterRequest (2) -> InventoryStock (3) -> Allocation (4) -> DeliveryTask (5)
+        DeliveryTaskRepository.LockKeys keys = deliveryTaskRepository.findLockKeysById(taskId)
+                .orElseThrow(() -> new ResourceNotFoundException("Delivery task not found"));
+
+        ShelterRequest request = requestRepository.findByIdForUpdate(keys.shelterRequestId())
+                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
+        stockRepository.findByIdForUpdate(keys.inventoryStockId())
+                .orElseThrow(() -> new ResourceNotFoundException("Inventory stock not found"));
+        Allocation allocation = allocationRepository.findByIdForUpdate(keys.allocationId())
+                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
         DeliveryTask task = lockAndVerifyVolunteer(taskId, volunteer, DeliveryStatus.CLAIMED);
 
         task.setStatus(DeliveryStatus.PICKED_UP);
         task.setPickedUpAt(Instant.now());
+        task.setClaimExpiresAt(null);
 
-        Allocation allocation = allocationRepository.findByIdForUpdate(task.getAllocation().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
         allocation.setStatus(AllocationStatus.DISPATCHED);
         allocationRepository.save(allocation);
 
         inventoryService.dispatchStock(
-                allocation.getInventoryStock().getId(),
+                keys.inventoryStockId(),
                 allocation.getAllocatedQuantity(),
                 allocation.getId(),
                 volunteer
         );
 
-        ShelterRequest request = requestRepository.findByIdForUpdate(allocation.getShelterRequest().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
         if (request.getStatus() == RequestStatus.OPEN
                 || request.getStatus() == RequestStatus.PARTIALLY_ALLOCATED
                 || request.getStatus() == RequestStatus.FULLY_ALLOCATED) {
@@ -241,6 +262,15 @@ public class DeliveryServiceImpl implements DeliveryService {
     @Transactional
     public DeliveryTaskResponse confirmDelivery(UUID taskId, ConfirmDeliveryRequest request, String actorEmail) {
         User actor = findUser(actorEmail);
+
+        // Canonical lock order: ShelterRequest (2) -> Allocation (4) -> DeliveryTask (5)
+        DeliveryTaskRepository.LockKeys keys = deliveryTaskRepository.findLockKeysById(taskId)
+                .orElseThrow(() -> new ResourceNotFoundException("Delivery task not found"));
+
+        ShelterRequest shelterRequest = requestRepository.findByIdForUpdate(keys.shelterRequestId())
+                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
+        Allocation allocation = allocationRepository.findByIdForUpdate(keys.allocationId())
+                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
         DeliveryTask task = deliveryTaskRepository.findByIdForUpdate(taskId)
                 .orElseThrow(() -> new ResourceNotFoundException("Delivery task not found"));
 
@@ -262,13 +292,8 @@ public class DeliveryServiceImpl implements DeliveryService {
                 ? request.confirmationNotes().trim() : null);
         DeliveryTask saved = deliveryTaskRepository.save(task);
 
-        Allocation allocation = allocationRepository.findByIdForUpdate(saved.getAllocation().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
         allocation.setStatus(AllocationStatus.DELIVERED);
         allocationRepository.save(allocation);
-
-        ShelterRequest shelterRequest = requestRepository.findByIdForUpdate(allocation.getShelterRequest().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
 
         boolean hasPendingAllocations = allocationRepository.existsByShelterRequestIdAndStatusNotIn(
                 shelterRequest.getId(),
@@ -295,26 +320,17 @@ public class DeliveryServiceImpl implements DeliveryService {
     @Transactional
     public DeliveryTaskResponse rerouteDelivery(UUID taskId, RerouteDeliveryRequest dto, String actorEmail) {
         findUser(actorEmail);
-        DeliveryTask task = deliveryTaskRepository.findByIdForUpdate(taskId)
+
+        // Canonical lock order: ShelterRequests (2, UUID ASC) -> Allocation (4) -> DeliveryTask (5)
+        DeliveryTaskRepository.LockKeys keys = deliveryTaskRepository.findLockKeysById(taskId)
                 .orElseThrow(() -> new ResourceNotFoundException("Delivery task not found"));
 
-        if (task.getStatus() != DeliveryStatus.PICKED_UP && task.getStatus() != DeliveryStatus.IN_TRANSIT) {
-            throw new BadRequestException("Only PICKED_UP or IN_TRANSIT deliveries can be rerouted");
-        }
-
-        Allocation allocation = allocationRepository.findByIdForUpdate(task.getAllocation().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
-        if (allocation.getStatus() != AllocationStatus.DISPATCHED) {
-            throw new BadRequestException("Only DISPATCHED allocations can be rerouted");
-        }
-
-        UUID sourceRequestId = allocation.getShelterRequest().getId();
+        UUID sourceRequestId = keys.shelterRequestId();
         UUID targetRequestId = dto.targetShelterRequestId();
         if (sourceRequestId.equals(targetRequestId)) {
             throw new BadRequestException("Target shelter request must be different from the current request");
         }
 
-        // Lock both ShelterRequests in deterministic UUID order to prevent A->B / B->A deadlocks
         ShelterRequest sourceRequest;
         ShelterRequest targetRequest;
         if (sourceRequestId.compareTo(targetRequestId) < 0) {
@@ -327,6 +343,21 @@ public class DeliveryServiceImpl implements DeliveryService {
                     .orElseThrow(() -> new ResourceNotFoundException("Target shelter request not found"));
             sourceRequest = requestRepository.findByIdForUpdate(sourceRequestId)
                     .orElseThrow(() -> new ResourceNotFoundException("Source shelter request not found"));
+        }
+
+        Allocation allocation = allocationRepository.findByIdForUpdate(keys.allocationId())
+                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
+        DeliveryTask task = deliveryTaskRepository.findByIdForUpdate(taskId)
+                .orElseThrow(() -> new ResourceNotFoundException("Delivery task not found"));
+
+        if (task.getStatus() != DeliveryStatus.PICKED_UP && task.getStatus() != DeliveryStatus.IN_TRANSIT) {
+            throw new BadRequestException("Only PICKED_UP or IN_TRANSIT deliveries can be rerouted");
+        }
+        if (allocation.getStatus() != AllocationStatus.DISPATCHED) {
+            throw new BadRequestException("Only DISPATCHED allocations can be rerouted");
+        }
+        if (!allocation.getShelterRequest().getId().equals(sourceRequest.getId())) {
+            throw new ConflictException("Delivery was rerouted concurrently. Please retry.");
         }
 
         if (!targetRequest.getShelter().isActive()) {
@@ -451,6 +482,17 @@ public class DeliveryServiceImpl implements DeliveryService {
     @Transactional
     public DeliveryTaskResponse confirmReturnToHub(UUID taskId, String notes, String actorEmail) {
         User actor = findUser(actorEmail);
+
+        // Canonical lock order: ShelterRequest (2) -> InventoryStock (3) -> Allocation (4) -> DeliveryTask (5)
+        DeliveryTaskRepository.LockKeys keys = deliveryTaskRepository.findLockKeysById(taskId)
+                .orElseThrow(() -> new ResourceNotFoundException("Delivery task not found"));
+
+        ShelterRequest shelterRequest = requestRepository.findByIdForUpdate(keys.shelterRequestId())
+                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
+        stockRepository.findByIdForUpdate(keys.inventoryStockId())
+                .orElseThrow(() -> new ResourceNotFoundException("Inventory stock not found"));
+        Allocation allocation = allocationRepository.findByIdForUpdate(keys.allocationId())
+                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
         DeliveryTask task = deliveryTaskRepository.findByIdForUpdate(taskId)
                 .orElseThrow(() -> new ResourceNotFoundException("Delivery task not found"));
 
@@ -463,19 +505,13 @@ public class DeliveryServiceImpl implements DeliveryService {
         if (task.getStatus() != DeliveryStatus.RETURN_REQUESTED) {
             throw new BadRequestException("Delivery must be in RETURN_REQUESTED state before confirming return");
         }
-
-        Allocation allocation = allocationRepository.findByIdForUpdate(task.getAllocation().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
         if (allocation.getStatus() != AllocationStatus.DISPATCHED) {
             throw new BadRequestException("Allocation must be in DISPATCHED state to confirm return");
         }
 
-        ShelterRequest shelterRequest = requestRepository.findByIdForUpdate(allocation.getShelterRequest().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
-
         String returnNote = notes != null && !notes.isBlank() ? notes.trim() : "Returned delivery received at hub";
         inventoryService.returnStock(
-                allocation.getInventoryStock().getId(),
+                keys.inventoryStockId(),
                 allocation.getAllocatedQuantity(),
                 allocation.getId(),
                 actor,
@@ -519,6 +555,49 @@ public class DeliveryServiceImpl implements DeliveryService {
         );
 
         return mapper.toResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public int releaseExpiredClaims() {
+        Instant now = Instant.now();
+        List<UUID> expiredIds = deliveryTaskRepository.findExpiredClaimedIds(now);
+        int released = 0;
+
+        for (UUID taskId : expiredIds) {
+            DeliveryTask snapshot = deliveryTaskRepository.findById(taskId).orElse(null);
+            if (snapshot == null) {
+                continue;
+            }
+            User previousVolunteer = snapshot.getVolunteer();
+            User cpManager = snapshot.getCollectionPoint().getManager();
+            String shelterName = snapshot.getShelter().getName();
+
+            // Atomic conditional update ensures safe execution across multiple app instances
+            int updated = deliveryTaskRepository.releaseIfExpired(taskId, now);
+            if (updated == 1) {
+                released++;
+                notificationService.notifyUser(
+                        previousVolunteer,
+                        "DELIVERY_CLAIM_EXPIRED",
+                        "Delivery Claim Expired",
+                        "Your claim on delivery #" + taskId + " for " + shelterName
+                                + " expired and was returned to AVAILABLE.",
+                        "DELIVERY_TASK",
+                        taskId
+                );
+                notificationService.notifyUser(
+                        cpManager,
+                        "DELIVERY_CLAIM_EXPIRED",
+                        "Abandoned Claim Released",
+                        "Unpicked delivery #" + taskId + " for " + shelterName
+                                + " expired and is AVAILABLE for other volunteers.",
+                        "DELIVERY_TASK",
+                        taskId
+                );
+            }
+        }
+        return released;
     }
 
     private void recalculateRequestStatus(ShelterRequest request) {

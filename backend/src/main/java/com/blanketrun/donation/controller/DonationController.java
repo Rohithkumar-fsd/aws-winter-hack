@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -35,10 +36,11 @@ public class DonationController {
     @PreAuthorize("hasAnyRole('ADMIN', 'COLLECTION_MANAGER')")
     public ResponseEntity<DonationResponse> recordDonation(
             @Valid @RequestBody CreateDonationRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(donationService.recordDonation(request, authentication.getName()));
+                .body(donationService.recordDonation(request, authentication.getName(), idempotencyKey));
     }
 
     @GetMapping

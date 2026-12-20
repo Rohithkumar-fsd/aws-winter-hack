@@ -9,6 +9,8 @@ import org.springframework.data.domain.Pageable;
 public interface DonationService {
     DonationResponse recordDonation(CreateDonationRequest request, String actorEmail);
 
+    DonationResponse recordDonation(CreateDonationRequest request, String actorEmail, String idempotencyKey);
+
     DonationResponse getById(UUID id, String actorEmail);
 
     PageResponse<DonationResponse> list(UUID collectionPointId, String actorEmail, Pageable pageable);

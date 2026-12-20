@@ -177,6 +177,14 @@ public class AllocationServiceImpl implements AllocationService {
         User actor = userRepository.findByEmailIgnoreCase(actorEmail)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
+        // Canonical lock order: ShelterRequest (2) -> InventoryStock (3) -> Allocation (4) -> DeliveryTask (5)
+        AllocationRepository.LockKeys keys = allocationRepository.findLockKeysById(allocationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
+
+        ShelterRequest request = requestRepository.findByIdForUpdate(keys.shelterRequestId())
+                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
+        stockRepository.findByIdForUpdate(keys.inventoryStockId())
+                .orElseThrow(() -> new ResourceNotFoundException("Inventory stock not found"));
         Allocation allocation = allocationRepository.findByIdForUpdate(allocationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Allocation not found"));
 
@@ -184,11 +192,8 @@ public class AllocationServiceImpl implements AllocationService {
             throw new BadRequestException("Only RESERVED allocations can be cancelled");
         }
 
-        ShelterRequest request = requestRepository.findByIdForUpdate(allocation.getShelterRequest().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Shelter request not found"));
-
         inventoryService.releaseStock(
-                allocation.getInventoryStock().getId(),
+                keys.inventoryStockId(),
                 allocation.getAllocatedQuantity(),
                 allocation.getId(),
                 actor

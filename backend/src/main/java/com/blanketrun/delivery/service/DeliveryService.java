@@ -34,6 +34,8 @@ public interface DeliveryService {
 
     DeliveryTaskResponse confirmReturnToHub(UUID taskId, String notes, String actorEmail);
 
+    int releaseExpiredClaims();
+
     DeliveryTaskResponse getById(UUID taskId);
 
     PageResponse<DeliveryTaskResponse> list(

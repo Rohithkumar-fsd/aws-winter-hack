@@ -14,6 +14,9 @@ import org.springframework.data.repository.query.Param;
 
 public interface InventoryStockRepository extends JpaRepository<InventoryStock, UUID> {
 
+    @Query("SELECT s.collectionPoint.id FROM InventoryStock s WHERE s.id = :id")
+    Optional<UUID> findCollectionPointIdById(@Param("id") UUID id);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM InventoryStock s WHERE s.collectionPoint.id = :cpId AND s.category.id = :catId AND s.condition = :condition")
     Optional<InventoryStock> findForUpdate(

@@ -16,6 +16,31 @@ import org.springframework.data.repository.query.Param;
 
 public interface AllocationRepository extends JpaRepository<Allocation, UUID> {
 
+    record LockKeys(UUID shelterRequestId, UUID inventoryStockId) {
+    }
+
+    @Query("""
+            SELECT new com.blanketrun.allocation.repository.AllocationRepository$LockKeys(
+                a.shelterRequest.id,
+                a.inventoryStock.id
+            )
+            FROM Allocation a
+            WHERE a.id = :id
+            """)
+    Optional<LockKeys> findLockKeysById(@Param("id") UUID id);
+
+    @Query("""
+            SELECT DISTINCT a.inventoryStock.id
+            FROM Allocation a
+            WHERE a.shelterRequest.id = :requestId
+              AND a.status = :status
+            ORDER BY a.inventoryStock.id ASC
+            """)
+    List<UUID> findStockIdsByShelterRequestIdAndStatus(
+            @Param("requestId") UUID shelterRequestId,
+            @Param("status") AllocationStatus status
+    );
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT a FROM Allocation a WHERE a.id = :id")
     Optional<Allocation> findByIdForUpdate(@Param("id") UUID id);

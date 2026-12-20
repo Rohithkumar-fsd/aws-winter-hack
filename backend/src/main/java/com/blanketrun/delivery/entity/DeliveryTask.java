@@ -52,6 +52,9 @@ public class DeliveryTask extends BaseAuditEntity {
     @Column(name = "claimed_at")
     private Instant claimedAt;
 
+    @Column(name = "claim_expires_at")
+    private Instant claimExpiresAt;
+
     @Column(name = "picked_up_at")
     private Instant pickedUpAt;
 
@@ -128,6 +131,14 @@ public class DeliveryTask extends BaseAuditEntity {
 
     public void setClaimedAt(Instant claimedAt) {
         this.claimedAt = claimedAt;
+    }
+
+    public Instant getClaimExpiresAt() {
+        return claimExpiresAt;
+    }
+
+    public void setClaimExpiresAt(Instant claimExpiresAt) {
+        this.claimExpiresAt = claimExpiresAt;
     }
 
     public Instant getPickedUpAt() {

@@ -190,6 +190,15 @@ public class ShelterRequestServiceImpl implements ShelterRequestService {
     }
 
     private void trimPrePickupAllocations(ShelterRequest request, int excess, int newTargetQty, User actor) {
+        // Canonical lock order: ShelterRequest (2) [already locked] -> InventoryStock (3, UUID ASC) -> Allocation (4) -> DeliveryTask (5)
+        List<UUID> stockIds = allocationRepository.findStockIdsByShelterRequestIdAndStatus(
+                request.getId(),
+                AllocationStatus.RESERVED
+        );
+        for (UUID stockId : stockIds) {
+            stockRepository.findByIdForUpdate(stockId);
+        }
+
         List<Allocation> reserved = allocationRepository.findByShelterRequestIdAndStatusForUpdate(
                 request.getId(),
                 AllocationStatus.RESERVED
@@ -222,24 +231,7 @@ public class ShelterRequestServiceImpl implements ShelterRequestService {
                 .thenComparing(e -> e.allocation().getId()));
 
         int remaining = excess;
-        List<CancellableEntry> selected = new ArrayList<>();
         for (CancellableEntry entry : cancellable) {
-            if (remaining <= 0) {
-                break;
-            }
-            selected.add(entry);
-            remaining -= Math.min(remaining, entry.allocation().getAllocatedQuantity());
-        }
-
-        // Lock referenced inventory stocks in deterministic UUID order to prevent deadlocks
-        selected.stream()
-                .map(e -> e.allocation().getInventoryStock().getId())
-                .distinct()
-                .sorted(Comparator.naturalOrder())
-                .forEach(stockRepository::findByIdForUpdate);
-
-        remaining = excess;
-        for (CancellableEntry entry : selected) {
             if (remaining <= 0) {
                 break;
             }
@@ -260,6 +252,7 @@ public class ShelterRequestServiceImpl implements ShelterRequestService {
                 allocationRepository.save(alloc);
                 if (task != null) {
                     task.setStatus(DeliveryStatus.CANCELLED);
+                    task.setClaimExpiresAt(null);
                     task.setConfirmationNotes("Cancelled automatically after shelter reduced request quantity");
                     deliveryTaskRepository.save(task);
                     notificationService.notifyUser(

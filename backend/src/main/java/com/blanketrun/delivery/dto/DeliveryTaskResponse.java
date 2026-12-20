@@ -21,6 +21,7 @@ public record DeliveryTaskResponse(
         String volunteerName,
         DeliveryStatus status,
         Instant claimedAt,
+        Instant claimExpiresAt,
         Instant pickedUpAt,
         Instant inTransitAt,
         Instant deliveredAt,

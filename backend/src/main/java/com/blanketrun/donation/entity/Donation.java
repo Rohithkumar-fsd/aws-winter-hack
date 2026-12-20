@@ -47,6 +47,9 @@ public class Donation extends BaseAuditEntity {
     @Column(name = "received_at", nullable = false)
     private Instant receivedAt;
 
+    @Column(name = "idempotency_key", length = 128)
+    private String idempotencyKey;
+
     @OneToMany(mappedBy = "donation", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<DonationItem> items = new ArrayList<>();
 
@@ -105,6 +108,14 @@ public class Donation extends BaseAuditEntity {
 
     public void setReceivedAt(Instant receivedAt) {
         this.receivedAt = receivedAt;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public void setIdempotencyKey(String idempotencyKey) {
+        this.idempotencyKey = idempotencyKey;
     }
 
     public List<DonationItem> getItems() {

@@ -84,6 +84,8 @@ class InventoryServiceImplTest {
         damaged.setAvailableQuantity(5);
 
         when(userRepository.findByEmailIgnoreCase("admin@blanketrun.org")).thenReturn(Optional.of(admin));
+        when(stockRepository.findCollectionPointIdById(stockId)).thenReturn(Optional.of(cp.getId()));
+        when(collectionPointRepository.findByIdForUpdate(cp.getId())).thenReturn(Optional.of(cp));
         when(stockRepository.findByIdForUpdate(stockId)).thenReturn(Optional.of(damaged));
 
         assertThatThrownBy(() -> inventoryService.markDamaged(stockId, new MarkDamagedRequest(1, "torn"), "admin@blanketrun.org"))
@@ -104,6 +106,8 @@ class InventoryServiceImplTest {
         good.setAvailableQuantity(3);
 
         when(userRepository.findByEmailIgnoreCase("admin@blanketrun.org")).thenReturn(Optional.of(admin));
+        when(stockRepository.findCollectionPointIdById(stockId)).thenReturn(Optional.of(cp.getId()));
+        when(collectionPointRepository.findByIdForUpdate(cp.getId())).thenReturn(Optional.of(cp));
         when(stockRepository.findByIdForUpdate(stockId)).thenReturn(Optional.of(good));
 
         assertThatThrownBy(() -> inventoryService.markDamaged(stockId, new MarkDamagedRequest(4, "water"), "admin@blanketrun.org"))
@@ -133,6 +137,8 @@ class InventoryServiceImplTest {
         damagedBucket.setAvailableQuantity(0);
 
         when(userRepository.findByEmailIgnoreCase("admin@blanketrun.org")).thenReturn(Optional.of(admin));
+        when(stockRepository.findCollectionPointIdById(stockId)).thenReturn(Optional.of(cp.getId()));
+        when(collectionPointRepository.findByIdForUpdate(cp.getId())).thenReturn(Optional.of(cp));
         when(stockRepository.findByIdForUpdate(stockId)).thenReturn(Optional.of(good));
         when(stockRepository.findForUpdate(cp.getId(), blanket.getId(), ItemCondition.DAMAGED))
                 .thenReturn(Optional.of(damagedBucket));

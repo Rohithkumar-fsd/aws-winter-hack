@@ -31,6 +31,7 @@ public class DeliveryMapper {
                 volunteer != null ? volunteer.getFullName() : null,
                 task.getStatus(),
                 task.getClaimedAt(),
+                task.getClaimExpiresAt(),
                 task.getPickedUpAt(),
                 task.getInTransitAt(),
                 task.getDeliveredAt(),

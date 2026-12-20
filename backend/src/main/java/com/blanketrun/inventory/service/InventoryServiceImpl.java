@@ -85,6 +85,11 @@ public class InventoryServiceImpl implements InventoryService {
         User actor = userRepository.findByEmailIgnoreCase(actorEmail)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
+        // Canonical lock order step 1: lock CollectionPoint before any InventoryStock rows
+        UUID cpId = stockRepository.findCollectionPointIdById(stockId)
+                .orElseThrow(() -> new ResourceNotFoundException("Inventory stock not found"));
+        collectionPointRepository.findByIdForUpdate(cpId);
+
         InventoryStock source = stockRepository.findByIdForUpdate(stockId)
                 .orElseThrow(() -> new ResourceNotFoundException("Inventory stock not found"));
 
@@ -287,20 +292,18 @@ public class InventoryServiceImpl implements InventoryService {
             ItemCategory category,
             ItemCondition condition
     ) {
+        // Canonical lock order step 1: always lock CollectionPoint BEFORE looking up/creating InventoryStock
+        collectionPointRepository.findByIdForUpdate(collectionPoint.getId());
         return stockRepository.findForUpdate(collectionPoint.getId(), category.getId(), condition)
                 .orElseGet(() -> {
-                    collectionPointRepository.findByIdForUpdate(collectionPoint.getId());
-                    return stockRepository.findForUpdate(collectionPoint.getId(), category.getId(), condition)
-                            .orElseGet(() -> {
-                                InventoryStock created = new InventoryStock();
-                                created.setCollectionPoint(collectionPoint);
-                                created.setCategory(category);
-                                created.setCondition(condition);
-                                created.setTotalQuantity(0);
-                                created.setReservedQuantity(0);
-                                created.setAvailableQuantity(0);
-                                return stockRepository.save(created);
-                            });
+                    InventoryStock created = new InventoryStock();
+                    created.setCollectionPoint(collectionPoint);
+                    created.setCategory(category);
+                    created.setCondition(condition);
+                    created.setTotalQuantity(0);
+                    created.setReservedQuantity(0);
+                    created.setAvailableQuantity(0);
+                    return stockRepository.save(created);
                 });
     }
 
